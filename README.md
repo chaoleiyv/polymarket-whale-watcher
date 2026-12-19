@@ -330,12 +330,15 @@ Copy `.env.example` to `.env` and configure:
 |----------|-------------|--------|
 | `TAVILY_API_KEY` | Web search (primary) | [tavily.com](https://tavily.com) |
 | `SERPER_API_KEY` | Web search (fallback) | [serper.dev](https://serper.dev) |
-| `TWITTER_API_KEY` | Twitter sentiment search | [twitterapi.io](https://twitterapi.io) |
+| `TWITTER_SEARCH_PROVIDER` | Set to `blipbird` for live X sentiment | Optional |
+| `BLIPBIRD_API_KEY` | Separate key for the selected X search service | [API docs](https://blipbird.com/docs/twitterapi-io) |
 | `POLYGON_API_KEY` | Stock/ETF/forex data | [polygon.io](https://polygon.io) |
 | `FRED_API_KEY` | Economic indicators | [FRED](https://fred.stlouisfed.org/docs/api/api_key.html) |
 | `ETHERSCAN_API_KEY` | On-chain wallet analysis (Polygon V2) | [etherscan.io](https://etherscan.io/apis) |
 | `CONGRESS_API_KEY` | US legislation data | [congress.gov](https://api.congress.gov/) |
 | `TELEGRAM_API_ID` / `TELEGRAM_API_HASH` | Telegram channel monitoring | [my.telegram.org](https://my.telegram.org) |
+
+[TwitterAPI.io shut down on December 19, 2026](https://twitterapi.io/). To restore X sentiment, remove `TWITTER_API_KEY`, set both X search variables above in `.env` and restart. Existing keys stay on their original host. A market search requests both Top and Latest. Live reads may incur charges for the full pages even when only a few results are shown. Leave both variables unset to skip X search.
 
 </details>
 

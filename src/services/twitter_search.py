@@ -1,7 +1,8 @@
 """Twitter search service for whale trade verification."""
-import os
+
 import logging
-from typing import Optional, Literal
+import os
+from typing import Literal, Optional
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -32,11 +33,11 @@ def robust_get(url: str, **kwargs) -> requests.Response:
     kwargs.setdefault("timeout", 15)
     return _shared_session.get(url, **kwargs)
 
-# Twitter module constants and helpers (extracted to avoid langchain @tool decorator issues)
-TWITTER_API_KEY = os.getenv("TWITTER_API_KEY", "NONE")
-BASE_URL = "https://api.twitterapi.io/twitter"
-SEARCH_ENDPOINT = f"{BASE_URL}/tweet/advanced_search"
-USER_TWEETS_ENDPOINT = f"{BASE_URL}/user/last_tweets"
+
+SEARCH_ENDPOINTS = {
+    "twitterapi.io": "https://api.twitterapi.io/twitter/tweet/advanced_search",
+    "blipbird": "https://api.blipbird.com/twitter/tweet/advanced_search",
+}
 
 
 def _parse_tweet_text(tweet_data: dict) -> Optional[dict]:
@@ -46,6 +47,8 @@ def _parse_tweet_text(tweet_data: dict) -> Optional[dict]:
         author = tweet_data.get("author") or tweet_data.get("user") or {}
         user = author.get("userName") or author.get("username") or "unknown"
         text = tweet_data.get("text", "")
+        if not isinstance(text, str):
+            return None
         likes = tweet_data.get("likeCount") or tweet_data.get("favorite_count") or 0
         retweets = tweet_data.get("retweetCount") or tweet_data.get("retweet_count") or 0
         created_at = tweet_data.get("createdAt") or tweet_data.get("created_at") or ""
@@ -74,6 +77,12 @@ def _format_tweets_report(title: str, parsed_tweets: list[dict], total_engagemen
     return "\n".join(report)
 
 
+class _SearchError(Exception):
+    def __init__(self, reason: str, status: Optional[int] = None):
+        super().__init__(f"Twitter search unavailable: {reason}")
+        self.status = status
+
+
 class TwitterSearchService:
     """
     Twitter search service for whale trade verification.
@@ -82,15 +91,19 @@ class TwitterSearchService:
     """
 
     def __init__(self, api_key: Optional[str] = None):
-        """
-        Initialize Twitter search service.
-
-        Args:
-            api_key: Twitter API key. If not provided, reads from TWITTER_API_KEY env var.
-        """
-        self.api_key = api_key or os.getenv("TWITTER_API_KEY", "")
-        if not self.api_key:
-            logger.warning("TWITTER_API_KEY not set. Twitter search will be disabled.")
+        """The existing api_key argument belongs only to the legacy host."""
+        self.provider = os.getenv("TWITTER_SEARCH_PROVIDER", "twitterapi.io").strip().lower()
+        if self.provider == "blipbird":
+            field = "BLIPBIRD_API_KEY"
+            self.api_key = os.getenv(field, "").strip()
+        elif self.provider == "twitterapi.io":
+            field = "TWITTER_API_KEY"
+            self.api_key = (api_key or os.getenv(field, "")).strip()
+        else:
+            self.api_key = ""
+            self.disabled_reason = "unknown TWITTER_SEARCH_PROVIDER"
+            return
+        self.disabled_reason = f"{field} not configured"
 
     def _get_headers(self) -> dict[str, str]:
         """Get request headers with API key."""
@@ -118,45 +131,62 @@ class TwitterSearchService:
             Formatted report of tweets with engagement metrics.
         """
         if not self.is_available():
-            return "Twitter search unavailable: TWITTER_API_KEY not configured."
+            return f"Twitter search unavailable: {self.disabled_reason}"
 
+        try:
+            report = self._search(query, search_mode, limit)
+        except _SearchError as exc:
+            return str(exc)
+        return report or f"No recent tweets found for '{query}'."
+
+    def _search(self, query: str, search_mode: str, limit: int) -> Optional[str]:
+        """Return None only for a successful empty page."""
         limit = max(1, min(limit, 20))
         query_type = "Top" if search_mode == "top" else "Latest"
 
-        params = {
-            "query": query,
-            "queryType": query_type,
-            "limit": limit,
-        }
+        params = {"query": query, "queryType": query_type}
+        # Blipbird returns a page. Bound the reported sample locally.
+        if self.provider == "twitterapi.io":
+            params["limit"] = str(limit)
 
         try:
             response = robust_get(
-                SEARCH_ENDPOINT,
+                SEARCH_ENDPOINTS[self.provider],
                 params=params,
                 headers=self._get_headers(),
                 timeout=15,
+                allow_redirects=False,
             )
-
+            if response.status_code == 410 and self.provider == "twitterapi.io":
+                raise _SearchError(
+                    "TwitterAPI.io shut down (HTTP 410). "
+                    "Set TWITTER_SEARCH_PROVIDER=blipbird and BLIPBIRD_API_KEY to resume.",
+                    status=410,
+                )
             if response.status_code != 200:
-                logger.error(f"Twitter API error: {response.status_code} - {response.text[:200]}")
-                return f"Twitter API Error: {response.status_code}"
+                raise _SearchError(f"HTTP {response.status_code}", response.status_code)
 
             data = response.json()
-            tweets_raw = data.get("tweets", [])
-
+            if not isinstance(data, dict) or data.get("status") == "error":
+                raise _SearchError("provider error")
+            tweets_raw = data.get("tweets")
+            if not isinstance(tweets_raw, list):
+                raise _SearchError("invalid response")
             if not tweets_raw:
-                return f"No recent tweets found for '{query}'."
+                return None
 
             # Parse tweets
             parsed_tweets = []
             total_engagement = 0
 
-            for t in tweets_raw:
+            for t in tweets_raw[:limit]:
                 p = _parse_tweet_text(t)
                 if p:
                     parsed_tweets.append(p)
                     total_engagement += p["engagement"]
 
+            if not parsed_tweets:
+                raise _SearchError("invalid tweet data")
             mode_label = "Hot" if search_mode == "top" else "Latest"
             return _format_tweets_report(
                 f"Twitter Search Results for '{query}' [{mode_label}]",
@@ -164,9 +194,9 @@ class TwitterSearchService:
                 total_engagement,
             )
 
-        except Exception as e:
-            logger.error(f"Twitter search failed: {e}")
-            return f"Twitter search failed: {str(e)}"
+        except (requests.RequestException, ValueError) as exc:
+            logger.warning("Twitter search failed (%s)", type(exc).__name__)
+            raise _SearchError("request or response error") from exc
 
     def search_for_market(
         self,
@@ -187,25 +217,28 @@ class TwitterSearchService:
             Combined search results from both search modes.
         """
         if not self.is_available():
-            return "Twitter search unavailable: TWITTER_API_KEY not configured."
+            return f"Twitter search unavailable: {self.disabled_reason}"
 
         results = []
-        query = market_question[:100]  # Limit query length for API
+        failure = None
+        query = market_question[:100]
+        for mode, label in (
+            ("top", "Hot Tweets (High Engagement / Importance)"),
+            ("latest", "Latest Tweets (Real-Time / Timeliness)"),
+        ):
+            try:
+                report = self._search(query, mode, limit)
+            except _SearchError as exc:
+                failure = str(exc)
+                if exc.status in (401, 402, 403, 410):
+                    break
+                continue
+            if report:
+                results.append(f"## {label}\n{report}")
 
-        # 1. Search TOP tweets - high engagement, represents importance
-        top_result = self.search_tweets(query, search_mode="top", limit=limit)
-        if "No recent tweets" not in top_result and "Error" not in top_result:
-            results.append("## Hot Tweets (High Engagement / Importance)\n" + top_result)
-
-        # 2. Search LATEST tweets - real-time info, represents timeliness
-        latest_result = self.search_tweets(query, search_mode="latest", limit=limit)
-        if "No recent tweets" not in latest_result and "Error" not in latest_result:
-            results.append("## Latest Tweets (Real-Time / Timeliness)\n" + latest_result)
-
-        if not results:
-            return f"No relevant tweets found for: {market_question[:50]}..."
-
-        return "\n\n".join(results)
+        if results:
+            return "\n\n".join(results)
+        return failure or f"No relevant tweets found for: {market_question[:50]}..."
 
 
 # Singleton instance

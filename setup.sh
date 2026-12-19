@@ -158,9 +158,12 @@ set_key "SERPER_API_KEY" \
 echo ""
 echo -e "${YELLOW}━━━ Social Sentiment ━━━${NC}"
 
-set_key "TWITTER_API_KEY" \
-    "Twitter/X sentiment & breaking news search" \
-    "https://developer.x.com/en/portal/dashboard"
+set_key "BLIPBIRD_API_KEY" \
+    "Enable X sentiment via Blipbird (optional, live reads may incur charges)" \
+    "https://blipbird.com/docs/twitterapi-io"
+if grep -q '^BLIPBIRD_API_KEY=.' .env; then
+    echo 'TWITTER_SEARCH_PROVIDER=blipbird' >> .env
+fi
 
 # --- Financial Data ---
 echo ""
@@ -189,7 +192,7 @@ echo ""
 # Count configured keys
 configured=0
 total=8
-for var in GEMINI_API_KEY TAVILY_API_KEY SERPER_API_KEY TWITTER_API_KEY POLYGON_API_KEY FRED_API_KEY ETHERSCAN_API_KEY CONGRESS_API_KEY; do
+for var in GEMINI_API_KEY TAVILY_API_KEY SERPER_API_KEY BLIPBIRD_API_KEY POLYGON_API_KEY FRED_API_KEY ETHERSCAN_API_KEY CONGRESS_API_KEY; do
     val=$(grep "^${var}=" .env 2>/dev/null | cut -d= -f2-)
     if [ -n "$val" ] && [ "$val" != "your_gemini_api_key_here" ]; then
         configured=$((configured + 1))
